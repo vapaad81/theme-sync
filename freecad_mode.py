@@ -339,41 +339,104 @@ def _paint_views(view_color: str) -> None:
                 continue
 
 
+def _read_theme_signature(
+    colors_path: Path, generation_path: Path
+) -> tuple[str | None, int, int, int] | None:
+    """Return a lightweight fingerprint for the active Omarchy theme files."""
+    try:
+        st = colors_path.stat()
+    except OSError:
+        return None
+    generation: str | None = None
+    try:
+        generation = generation_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        generation = None
+    return (generation, st.st_ino, st.st_mtime_ns, st.st_size)
+
+
 def watch() -> None:
-    """Apply once, then again whenever Omarchy replaces the theme files."""
+    """Apply once, then follow every Omarchy theme change while FreeCAD is open.
+
+    omarchy-theme-set replaces ~/.local/state/omarchy/current/theme with
+    rm -rf + mv and then writes theme.generation in the parent directory.
+    Watching only the theme directory loses the inotify watch on the first
+    deletion, so we watch the parent directory and theme.generation as well,
+    re-arm paths whenever they reappear, and keep a 1 s polling fallback.
+    """
     global _WATCHER
     from PySide import QtCore
 
-    def apply_now() -> None:
-        try:
-            apply_inside_freecad(read_colors(default_colors_path()))
-        except SystemExit as exc:
-            import FreeCAD as App
-
-            App.Console.PrintWarning(f"theme-sync: {exc}\n")
-
-    apply_now()
-    watcher = QtCore.QFileSystemWatcher()
-    timer = QtCore.QTimer()
-    timer.setSingleShot(True)
-    timer.setInterval(400)
     colors_path = default_colors_path()
-    theme_dir = str(colors_path.parent)
+    theme_dir = colors_path.parent
+    state_dir = theme_dir.parent
+    generation_path = state_dir / "theme.generation"
+
+    watcher = QtCore.QFileSystemWatcher()
+    debounce = QtCore.QTimer()
+    debounce.setSingleShot(True)
+    debounce.setInterval(200)
+    poll = QtCore.QTimer()
+    poll.setInterval(1000)
+
+    state: dict[str, object] = {
+        "signature": None,
+        "colors": None,
+        "last_error": None,
+    }
 
     def arm() -> None:
-        if theme_dir not in watcher.directories():
-            watcher.addPath(theme_dir)
-        colors = str(colors_path)
-        if colors_path.is_file() and colors not in watcher.files():
-            watcher.addPath(colors)
-        timer.start()
+        watched_dirs = set(watcher.directories())
+        for directory in (state_dir, theme_dir):
+            key = str(directory)
+            if directory.is_dir() and key not in watched_dirs:
+                watcher.addPath(key)
+        watched_files = set(watcher.files())
+        for file_path in (generation_path, colors_path):
+            key = str(file_path)
+            if file_path.is_file() and key not in watched_files:
+                watcher.addPath(key)
 
-    watcher.directoryChanged.connect(lambda _path: arm())
-    watcher.fileChanged.connect(lambda _path: arm())
-    timer.timeout.connect(apply_now)
-    arm()
-    timer.stop()
-    _WATCHER = (watcher, timer)
+    def check_and_apply(force: bool = False) -> None:
+        arm()
+        signature = _read_theme_signature(colors_path, generation_path)
+        if signature is None:
+            # Theme directory is mid-swap (between rm -rf and mv); retry on next event/poll.
+            return
+        if not force and signature == state["signature"] and state["colors"] is not None:
+            return
+        try:
+            colors = read_colors(colors_path)
+        except (OSError, ValueError):
+            # File disappeared or was half-written during theme swap; retry on next event/poll.
+            return
+        except SystemExit as exc:
+            msg = str(exc)
+            if msg != state["last_error"]:
+                import FreeCAD as App
+
+                App.Console.PrintWarning(f"theme-sync: {msg}\n")
+                state["last_error"] = msg
+            return
+
+        state["signature"] = signature
+        state["last_error"] = None
+        if force or colors != state["colors"]:
+            apply_inside_freecad(colors)
+            state["colors"] = colors
+
+    def on_fs_change(_path: str) -> None:
+        arm()
+        debounce.start()
+
+    watcher.directoryChanged.connect(on_fs_change)
+    watcher.fileChanged.connect(on_fs_change)
+    debounce.timeout.connect(check_and_apply)
+    poll.timeout.connect(check_and_apply)
+
+    check_and_apply(force=True)
+    poll.start()
+    _WATCHER = (watcher, debounce, poll)
 
 
 MOD_SCRIPT_NAME = "freecad_mode.py"
@@ -475,12 +538,12 @@ def apply_live(colors: dict, dry_run: bool) -> None:
     try:
         proxy = xmlrpc.client.ServerProxy(RPC_URL, allow_none=True)
         result = proxy.execute_code(code, 30)
-    except OSError as exc:
-        raise SystemExit(
-            "FreeCAD is open, so user.cfg was left untouched. "
-            "The startup watcher is installed and applies this palette the next "
-            f"time FreeCAD starts. This session has no MCP server on {RPC_URL} ({exc})."
-        ) from exc
+    except OSError:
+        print(
+            "FreeCAD is open without an MCP server on "
+            f"{RPC_URL}; leaving user.cfg alone for the in-app ThemeSync watcher"
+        )
+        return
     except xmlrpc.client.Error as exc:
         raise SystemExit(f"FreeCAD refused the theme update: {exc}") from exc
     if not isinstance(result, dict) or not result.get("success", True):
