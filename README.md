@@ -29,7 +29,7 @@ An Omarchy `theme-set` hook runs the script after every theme change. A small Fr
 ## Install
 
 ```bash
-git clone <this repository's URL>
+git clone https://github.com/vapaad81/theme-sync.git
 cd theme-sync
 ./install.sh
 ```
