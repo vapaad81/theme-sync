@@ -1,0 +1,18 @@
+# Local backups and test output
+backups/
+test-runs/
+*.bak
+*.orig
+*~
+user.cfg
+user.cfg.*
+*.cfg.bak
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store

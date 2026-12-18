@@ -1,0 +1,19 @@
+#!/bin/bash
+# After an Omarchy theme change, match FreeCAD to that theme's colors.toml.
+# mode picks FreeCAD Dark or FreeCAD Light. background, foreground, and accent
+# override the stylesheet tokens. darker_background is the solid 3D view color.
+# Stock stylesheets stay FreeCAD.qss and Freecad Overlay.qss.
+# $1 is the theme slug. The script reads the applied colors.toml itself.
+#
+# Omarchy copies this hook into ~/.config/omarchy/hooks/theme-set.d/, so it
+# runs the script that install.sh placed in the per-user data directory
+# instead of looking next to itself.
+set -u
+
+SCRIPT="${XDG_DATA_HOME:-$HOME/.local/share}/theme-sync/freecad_mode.py"
+if [[ ! -f $SCRIPT ]]; then
+  echo "theme-sync: $SCRIPT not found; run install.sh from the theme-sync checkout" >&2
+  exit 0
+fi
+
+exec python3 "$SCRIPT" "$@"
